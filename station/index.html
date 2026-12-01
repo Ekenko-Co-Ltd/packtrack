@@ -15,6 +15,11 @@
   .mode { display:inline-flex; border:1px solid rgba(255,255,255,.5); border-radius:8px; overflow:hidden; }
   .mode span, .mode a { padding:7px 14px; color:#fff; text-decoration:none; font-weight:600; }
   .mode .on { background:#fff; color:var(--accent); }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:20; display:flex; align-items:center; justify-content:center; padding:16px; }
+  .modal .sheet { background:#fff; width:100%; max-width:900px; border-radius:12px; padding:16px; max-height:94vh; overflow:auto; }
+  #cropWrap { position:relative; touch-action:none; user-select:none; margin-top:8px; }
+  #cropImg { width:100%; display:block; border-radius:8px; }
+  #cropBox { position:absolute; border:3px solid #22c55e; background:rgba(34,197,94,.15); display:none; pointer-events:none; }
   button { font:inherit; border-radius:8px; border:1px solid var(--line); background:#fff; padding:8px 14px; cursor:pointer; }
   button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
   button.danger { background:var(--bad); color:#fff; border-color:var(--bad); }
@@ -150,7 +155,7 @@
     </div>
 
     <div class="card">
-      <b>ค้นหาคลิปเพื่อดูหรือลบ</b>
+      <b>ค้นหาเลข track: คัดลอกลิงก์ / ดูหรือลบคลิป</b>
       <div class="row">
         <input id="clipCode" placeholder="เลข track" autocomplete="off" spellcheck="false" style="flex:1;min-width:0">
         <button id="btnClipFind">ค้นหา</button>
@@ -159,6 +164,19 @@
     </div>
   </div>
 </section>
+
+<!-- ครอปภาพจากกล้องก่อนอ่านชื่อ -->
+<div class="modal hidden" id="cropModal">
+  <div class="sheet">
+    <b>ลากกรอบให้คลุมชื่อผู้รับ</b>
+    <span class="muted">ครอบเฉพาะชื่อ จะแม่นกว่าอ่านทั้งภาพ ถ้าไม่ลากกรอบจะอ่านทั้งภาพ</span>
+    <div id="cropWrap"><img id="cropImg" alt=""><div id="cropBox"></div></div>
+    <div class="row">
+      <button id="btnCropCancel">ยกเลิก</button>
+      <button class="primary" id="btnCropOk">อ่านทั้งภาพ</button>
+    </div>
+  </div>
+</div>
 
 <canvas id="cv"></canvas>
 <div id="toast" class="hidden"></div>
@@ -680,12 +698,12 @@ function snapshotB64() {
   c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.85).split(',')[1] || '';
 }
-async function readNameFromShot(rec, b64) {
+async function readNameFromShot(rec, b64, cropped) {
   if (!b64) return;
   rec.ocrBusy = true;
   if (state.rec === rec) $('ocrState').textContent = '· กำลังอ่านชื่อจากกล้อง...';
   let name = '';
-  try { name = (await api('ocrLabel', { data: b64 })).name; } catch (e) { name = ''; }
+  try { name = (await api('ocrLabel', { data: b64, cropped: !!cropped })).name; } catch (e) { name = ''; }
   rec.ocrBusy = false;
   if (state.rec !== rec) {
     // หยุดอัดไปแล้ว ถ้ายังไม่ได้อัปโหลดให้ใส่ชื่อในคิว (ใช้เฉพาะเมื่อยังไม่มีชื่อ)
@@ -698,10 +716,77 @@ async function readNameFromShot(rec, b64) {
   $('ocrState').textContent = name ? '· อ่านจากกล้อง ตรวจก่อนยืนยัน' : '· อ่านชื่อไม่ได้ พิมพ์เองได้';
 }
 $('btnOcr').addEventListener('mousedown', function (e) { e.preventDefault(); });
-$('btnOcr').onclick = function () {
-  if (!state.rec) return;
+// ปุ่ม "อ่านจากกล้อง": ถ่ายภาพตอนนี้ ให้ลากกรอบครอบชื่อผู้รับก่อนอ่าน
+$('btnOcr').onclick = async function () {
+  const rec = state.rec;
+  const shot = snapshotB64();
+  if (!rec || !shot) return;
+  const crop = await openCrop('data:image/jpeg;base64,' + shot);
+  if (!crop || state.rec !== rec) return;
   $('inCustomer').value = '';
-  readNameFromShot(state.rec, snapshotB64());
+  readNameFromShot(rec, crop.b64, crop.cropped);
+};
+
+// ------------------------------------------------------------------ crop before OCR (ต้องตรงกับหน้า dispatch)
+let cropResolve = null, cropSel = null, cropStart = null;
+function openCrop(src) {
+  return new Promise(function (resolve) {
+    cropResolve = resolve;
+    cropSel = null;
+    drawCrop();
+    $('cropImg').src = src;
+    show('cropModal', true);
+  });
+}
+function cropPoint(e) {
+  const r = $('cropImg').getBoundingClientRect();
+  return { x: Math.min(Math.max(e.clientX - r.left, 0), r.width), y: Math.min(Math.max(e.clientY - r.top, 0), r.height) };
+}
+function drawCrop() {
+  const b = $('cropBox');
+  $('btnCropOk').textContent = cropSel ? 'อ่านในกรอบ' : 'อ่านทั้งภาพ';
+  if (!cropSel) { b.style.display = 'none'; return; }
+  b.style.display = 'block';
+  b.style.left = cropSel.x + 'px'; b.style.top = cropSel.y + 'px';
+  b.style.width = cropSel.w + 'px'; b.style.height = cropSel.h + 'px';
+}
+$('cropWrap').addEventListener('pointerdown', function (e) {
+  e.preventDefault();
+  this.setPointerCapture(e.pointerId);
+  cropStart = cropPoint(e);
+  cropSel = { x: cropStart.x, y: cropStart.y, w: 0, h: 0 };
+  drawCrop();
+});
+$('cropWrap').addEventListener('pointermove', function (e) {
+  if (!cropStart) return;
+  const p = cropPoint(e);
+  cropSel = { x: Math.min(p.x, cropStart.x), y: Math.min(p.y, cropStart.y), w: Math.abs(p.x - cropStart.x), h: Math.abs(p.y - cropStart.y) };
+  drawCrop();
+});
+$('cropWrap').addEventListener('pointerup', function () {
+  cropStart = null;
+  if (cropSel && (cropSel.w < 12 || cropSel.h < 12)) cropSel = null; // คลิกเฉย ๆ = ล้างกรอบ
+  drawCrop();
+});
+function closeCrop(result) {
+  show('cropModal', false);
+  const r = cropResolve;
+  cropResolve = null;
+  if (r) r(result);
+  focusScan();
+}
+$('btnCropCancel').onclick = function () { closeCrop(null); };
+$('btnCropOk').onclick = function () {
+  const img = $('cropImg');
+  const k = img.naturalWidth / img.clientWidth;
+  let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
+  if (cropSel) { sx = cropSel.x * k; sy = cropSel.y * k; sw = cropSel.w * k; sh = cropSel.h * k; }
+  // กรอบเล็กขยายให้ตัวอักษรใหญ่ขึ้น ภาพใหญ่ย่อให้ไม่เกิน 2000px
+  const scale = Math.min(2000 / Math.max(sw, sh), sw < 1000 ? 2 : 1);
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw * scale); c.height = Math.round(sh * scale);
+  c.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  closeCrop({ b64: c.toDataURL('image/jpeg', 0.9).split(',')[1] || '', cropped: !!cropSel });
 };
 $('inCustomer').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); confirmPlatform(); } });
 function finalizePlatform(rec) {
@@ -735,6 +820,8 @@ async function uploadItem(item) {
   const blob = item.blob;
   const b = await api('beginPack', { meta: item.meta });
   if (b.done) return b;
+  // ลิงก์ลูกค้ามีตั้งแต่สร้าง shipment คัดลอกได้เลยไม่ต้องรออัปโหลดเสร็จ
+  if (b.publicUrl) setRecent(item.id, { publicUrl: b.publicUrl });
   let offset = b.offset || 0;
   while (offset < blob.size) {
     const end = Math.min(offset + CHUNK, blob.size);
@@ -817,11 +904,15 @@ async function findClips(code) {
   $('clipList').innerHTML = '<div class="muted">กำลังค้นหา...</div>';
   try {
     const r = await api('listClips', { code: clipSearch });
-    $('clipList').innerHTML = r.clips.map(function (c) {
-      return '<div class="item"><div class="t"><b>' + esc(c.at) + '</b><div class="muted">' + mmss(c.sec * 1000) + ' · ' + esc(c.packer) + '</div></div>' +
-        '<a href="' + esc(c.videoUrl) + '" target="_blank" rel="noopener">ดูวิดีโอ</a>' +
-        '<button tabindex="-1" class="del" data-sid="' + esc(c.sessionId) + '">ลบ</button></div>';
-    }).join('') || '<div class="muted" style="margin-top:8px">' + (r.found ? 'เลขนี้ไม่มีคลิปเหลืออยู่' : 'ไม่พบเลขนี้ในระบบ') + '</div>';
+    if (!r.found) { $('clipList').innerHTML = '<div class="muted" style="margin-top:8px">ไม่พบเลขนี้ในระบบ</div>'; return; }
+    $('clipList').innerHTML =
+      '<div class="item"><div class="t"><b>' + esc(r.trackingNo) + '</b><div class="muted">' + esc([r.status, r.customerName].filter(Boolean).join(' · ')) + '</div></div>' +
+      '<button tabindex="-1" data-url="' + esc(r.publicUrl) + '">คัดลอกลิงก์</button></div>' +
+      (r.clips.map(function (c) {
+        return '<div class="item"><div class="t"><b>' + esc(c.at) + '</b><div class="muted">' + mmss(c.sec * 1000) + ' · ' + esc(c.packer) + '</div></div>' +
+          '<a href="' + esc(c.videoUrl) + '" target="_blank" rel="noopener">ดูวิดีโอ</a>' +
+          '<button tabindex="-1" class="del" data-sid="' + esc(c.sessionId) + '">ลบ</button></div>';
+      }).join('') || '<div class="muted" style="margin-top:8px">เลขนี้ไม่มีคลิปเหลืออยู่</div>');
   } catch (e) {
     $('clipList').innerHTML = '<div class="err">' + esc(e.message) + '</div>';
   }
@@ -832,7 +923,10 @@ $('clipCode').addEventListener('keydown', function (e) {
   e.preventDefault();
   findClips(this.value).then(focusScan);
 });
+$('clipList').addEventListener('mousedown', function (e) { if (e.target.closest('button')) e.preventDefault(); });
 $('clipList').addEventListener('click', async function (e) {
+  const u = e.target.closest('button[data-url]');
+  if (u) { copyText(u.getAttribute('data-url')); focusScan(); return; }
   const b = e.target.closest('button[data-sid]');
   if (!b || !confirm('ลบวิดีโอ ' + clipSearch + ' ?\nไฟล์จะถูกลบออกจาก Drive และลูกค้าจะดูวิดีโอนี้ไม่ได้')) return;
   const sid = b.getAttribute('data-sid');
