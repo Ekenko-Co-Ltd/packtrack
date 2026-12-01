@@ -15,6 +15,10 @@
   .mode .on { background:#fff; color:var(--accent); }
   .clip { display:flex; gap:8px; align-items:center; border-top:1px solid var(--line); padding:8px 0; font-size:14px; }
   .clip .t { flex:1; min-width:0; }
+  .ghp { margin-top:14px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:#f9fafb; }
+  .check { display:flex; gap:10px; align-items:flex-start; color:var(--text); font-size:14px; margin:10px 0 6px; }
+  .check input { width:22px; height:22px; flex:none; margin-top:2px; }
+  .ghp-bad { color:var(--bad); font-weight:600; }
   #cropWrap { position:relative; touch-action:none; user-select:none; margin-top:8px; }
   #cropImg { width:100%; display:block; border-radius:8px; }
   #cropBox { position:absolute; border:3px solid #22c55e; background:rgba(34,197,94,.15); display:none; pointer-events:none; }
@@ -107,6 +111,14 @@
       <div class="row"><button class="primary" id="btnNew">+ เปิดรอบใหม่</button></div>
     </div>
     <div class="card">
+      <b>ค้นหาลิงก์พัสดุ</b>
+      <div class="row">
+        <input id="findCode" placeholder="เลข track" autocomplete="off" spellcheck="false" style="flex:3">
+        <button id="btnFind" style="flex:1">ค้นหา</button>
+      </div>
+      <div id="findResult"></div>
+    </div>
+    <div class="card">
       <b>รอบที่เปิดอยู่ และรอบ 3 วันล่าสุด</b>
       <div id="batches"></div>
     </div>
@@ -136,7 +148,15 @@
       </div>
       <label>ค่าเหมารถทั้งรอบ (บาท, ถ้ามี)</label>
       <input id="fTripCost" type="number" inputmode="decimal" min="0" step="0.01">
-      <label>รายละเอียดเพิ่มเติม / สาเหตุตีคืน</label>
+      <div class="ghp">
+        <b>ตรวจก่อนจัดส่ง (GHP)</b>
+        <label class="check"><input type="checkbox" id="fVehicleOk" checked>
+          <span><b>สภาพรถขนส่ง</b><br>มีสภาพสะอาด ไม่มีสัตว์ก่อโรค สารเคมี หรือสิ่งแปลกปลอมที่มีโอกาสปนเปื้อนสินค้าได้</span></label>
+        <label class="check"><input type="checkbox" id="fGoodsOk" checked>
+          <span><b>สภาพสินค้า</b><br>บรรจุภัณฑ์สมบูรณ์ไม่เสียหาย มีฉลากและเอกสารครบถ้วน</span></label>
+        <div class="muted">ติ๊กออกเมื่อไม่ผ่าน และระบุสิ่งที่พบในช่องรายละเอียดด้านล่าง</div>
+      </div>
+      <label>รายละเอียดเพิ่มเติม / สาเหตุตีคืน / สิ่งที่พบตอนตรวจ</label>
       <textarea id="fDetails" rows="2"></textarea>
       <div class="muted" style="margin-top:8px">ไม่บังคับกรอก ยกเว้นสถานะ</div>
       <div class="row"><button id="btnFormCancel">ปิดหน้านี้</button><button class="primary" id="btnFormSave">บันทึก</button></div>
@@ -178,7 +198,7 @@
       <label style="display:flex;gap:8px;align-items:center;color:var(--text);font-size:15px">
         <input type="checkbox" id="photoPublic" checked style="width:auto"> โชว์ให้ลูกค้าเห็น
       </label>
-      <div class="row"><button id="btnBatchPhoto">📷 ถ่าย / เลือกรูป</button></div>
+      <div class="row"><button class="primary" id="btnBatchCam">📷 ถ่ายรูป</button><button id="btnBatchPick">🖼 เลือกจากเครื่อง</button></div>
       <div id="batchPhotos" class="thumbs"></div>
     </div>
 
@@ -248,6 +268,8 @@
 </div>
 
 <input type="file" id="filePick" accept="image/*" multiple class="hidden">
+<!-- แยกช่องถ่ายรูปไว้ต่างหาก: Chrome บนมือถือบางรุ่น (เช่น OPPO) ไม่ขึ้นตัวเลือกกล้องเมื่อเลือกได้หลายรูป -->
+<input type="file" id="camPick" accept="image/*" capture="environment" class="hidden">
 <input type="file" id="ocrPick" accept="image/*" capture="environment" class="hidden">
 <div id="toast" class="hidden"></div>
 
@@ -504,6 +526,9 @@ function openForm(b) {
   $('fDriverPhone').value = b ? b.driverPhone : '';
   $('fTripCost').value = b && b.tripCost !== '' ? b.tripCost : '';
   $('fDetails').value = b ? b.details : '';
+  // รอบใหม่และรอบเก่าที่ยังไม่เคยตรวจ: ติ๊กผ่านไว้ก่อน
+  $('fVehicleOk').checked = !b || b.vehicleOk !== false;
+  $('fGoodsOk').checked = !b || b.goodsOk !== false;
   view('vForm');
 }
 $('fStatus').addEventListener('click', function (e) {
@@ -521,7 +546,13 @@ $('btnFormSave').onclick = async function () {
     vehiclePlate: $('fPlate').value.toUpperCase(), billNo: $('fBill').value,
     driverName: $('fDriver').value, driverPhone: $('fDriverPhone').value,
     tripCost: $('fTripCost').value, details: $('fDetails').value,
+    vehicleOk: $('fVehicleOk').checked, goodsOk: $('fGoodsOk').checked,
   };
+  if ((!data.vehicleOk || !data.goodsOk) && !data.details.trim()) {
+    $('formErr').textContent = 'มีรายการตรวจที่ไม่ผ่าน กรุณาระบุสิ่งที่พบในช่องรายละเอียด';
+    $('fDetails').focus();
+    return;
+  }
   this.disabled = true;
   try {
     const editing = state.batch && $('formTitle').textContent === 'แก้ไขรอบส่ง';
@@ -558,6 +589,13 @@ async function openBatch(id) {
   focusScan();
 }
 
+// ผลตรวจ GHP ของรอบ (ว่าง = รอบเก่าที่ยังไม่มีการตรวจ)
+function ghpText(b) {
+  if (b.vehicleOk === '' && b.goodsOk === '') return '<span class="ghp-bad">ยังไม่ได้บันทึกผลตรวจ GHP</span>';
+  const part = function (ok, label) { return ok ? label + ' ✓' : '<span class="ghp-bad">' + label + ' ✗ ไม่ผ่าน</span>'; };
+  return part(b.vehicleOk, 'สภาพรถ') + ' · ' + part(b.goodsOk, 'สภาพสินค้า');
+}
+
 function renderBatch() {
   const b = state.batch;
   const st = state.boot.statuses.find(function (s) { return s.id === b.statusId; }) || {};
@@ -570,6 +608,7 @@ function renderBatch() {
     b.driverName ? 'คนขับ ' + esc(b.driverName) + (b.driverPhone ? ' ' + esc(b.driverPhone) : '') : '',
     b.billNo ? 'บิล ' + esc(b.billNo) : '',
     b.tripCost !== '' ? 'ค่าเหมารถ ' + money(b.tripCost) + ' บาท' : '',
+    ghpText(b),
     b.details ? esc(b.details) : '',
   ].filter(Boolean).join(' · ');
   show('scanCard', b.open);
@@ -591,6 +630,7 @@ function renderItems() {
     const editing = state.editingId === i.id;
     return '<div class="item" data-item="' + esc(i.id) + '">' +
       '<div class="top"><b>' + esc(i.trackingNo) + '</b>' +
+      (i.publicUrl ? '<button class="small" data-act="copy">ลิงก์</button>' : '') +
       '<button class="small" data-act="edit">' + (editing ? 'ปิด' : 'รายละเอียด') + '</button>' +
       (canRemove ? '<button class="small" data-act="remove" style="color:var(--bad);border-color:#fca5a5" aria-label="ลบออกจากรอบ">ลบ</button>' : '') +
       '</div>' +
@@ -613,8 +653,8 @@ function renderItems() {
         '<div class="thumbs">' + photos.map(thumbHtml).join('') + '</div>' +
         '<div class="row">' +
           '<button class="small primary" data-act="save">บันทึก</button>' +
-          '<button class="small" data-act="photo">📷 รูปออเดอร์นี้</button>' +
-          (i.publicUrl ? '<button class="small" data-act="copy">คัดลอกลิงก์</button>' : '') +
+          '<button class="small" data-act="photo">📷 ถ่ายรูป</button>' +
+          '<button class="small" data-act="photopick">🖼 เลือกรูป</button>' +
           (i.packCount > 0 ? '<button class="small" data-act="clips">วิดีโอแพค</button>' : '') +
         '</div>' + clipsHtml(i) + '</div>' : '') +
       '</div>';
@@ -666,7 +706,8 @@ $('items').addEventListener('click', async function (e) {
     return;
   }
   if (act === 'copy') { copyText(item.publicUrl); return; }
-  if (act === 'photo') { pickPhotos(item.shipmentId); return; }
+  if (act === 'photo') { pickPhotos(item.shipmentId, true); return; }
+  if (act === 'photopick') { pickPhotos(item.shipmentId, false); return; }
   if (act === 'save') {
     const v = {};
     row.querySelectorAll('[data-f]').forEach(function (inp) { v[inp.getAttribute('data-f')] = inp.value; });
@@ -905,14 +946,19 @@ document.addEventListener('click', async function (e) {
   } catch (err) { toast(err.message, 'bad'); btn.disabled = false; }
 });
 
-$('btnBatchPhoto').onclick = function () { pickPhotos(null); };
-function pickPhotos(shipmentId) {
+$('btnBatchCam').onclick = function () { pickPhotos(null, true); };
+$('btnBatchPick').onclick = function () { pickPhotos(null, false); };
+// camera = true: เปิดกล้องถ่ายทีละรูป, false: เลือกรูปจากเครื่องได้หลายรูป
+function pickPhotos(shipmentId, camera) {
   state.photoTarget = shipmentId;
-  $('filePick').value = '';
-  $('filePick').click();
+  const inp = $(camera ? 'camPick' : 'filePick');
+  inp.value = '';
+  inp.click();
 }
-$('filePick').onchange = async function () {
-  const files = Array.prototype.slice.call(this.files || []);
+$('filePick').onchange = function () { uploadPhotos(this.files); };
+$('camPick').onchange = function () { uploadPhotos(this.files); };
+async function uploadPhotos(fileList) {
+  const files = Array.prototype.slice.call(fileList || []);
   if (!files.length) return;
   const target = state.photoTarget;
   const type = target ? 'สินค้า' : state.photoType;
@@ -933,7 +979,29 @@ $('filePick').onchange = async function () {
   }
   toast('อัปโหลดรูปแล้ว ' + files.length + ' รูป');
   focusScan();
-};
+}
+
+// ค้นหาเลข track แล้วคัดลอกลิงก์สถานะพัสดุ (หน้ารายการรอบ)
+async function findLink() {
+  const code = normCode($('findCode').value);
+  if (!code) return;
+  $('findResult').innerHTML = '<div class="muted">กำลังค้นหา...</div>';
+  try {
+    const r = await api('listClips', { code: code });
+    if (!r.found) { $('findResult').innerHTML = '<div class="muted" style="margin-top:8px">ไม่พบเลข ' + esc(code) + ' ในระบบ</div>'; return; }
+    $('findResult').innerHTML = '<div class="clip"><div class="t"><b>' + esc(r.trackingNo) + '</b><div class="muted">' +
+      esc([r.status, r.customerName, r.clips.length ? 'วิดีโอ ' + r.clips.length : 'ไม่มีวิดีโอ'].filter(Boolean).join(' · ')) + '</div></div>' +
+      '<button class="small primary" data-link="' + esc(r.publicUrl) + '">คัดลอกลิงก์</button></div>';
+  } catch (e) {
+    $('findResult').innerHTML = '<div class="err">' + esc(e.message) + '</div>';
+  }
+}
+$('btnFind').onclick = findLink;
+$('findCode').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); findLink(); } });
+$('findResult').addEventListener('click', function (e) {
+  const b = e.target.closest('button[data-link]');
+  if (b) copyText(b.getAttribute('data-link'));
+});
 
 // ย่อรูปให้ด้านยาวไม่เกิน PHOTO_MAX แล้วแปลงเป็น JPEG เพื่อประหยัดพื้นที่และเวลาอัปโหลด
 async function shrink(file) {
@@ -1178,7 +1246,3 @@ window.addEventListener('beforeunload', function (e) {
 </script>
 </body>
 </html>
-
-
-
-
